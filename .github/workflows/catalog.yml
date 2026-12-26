@@ -1,0 +1,48 @@
+name: Update MineTV catalog
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*/*.mtv'
+      - '*/index.txt'
+      - '*/title.txt'
+      - '.github/catalog.py'
+      - '.github/workflows/catalog.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: minetv-catalog
+  cancel-in-progress: false
+
+jobs:
+  index:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: List completed movies and update the menu
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            python3 -I .github/catalog.py
+            git add -- catalog.txt
+            if git diff --cached --quiet -- catalog.txt; then
+              exit 0
+            fi
+            git commit -m "Refresh MineTV movie list" -- catalog.txt
+            if git push origin HEAD:refs/heads/main; then
+              exit 0
+            fi
+            git fetch --depth=1 origin refs/heads/main
+            git switch --detach FETCH_HEAD
+          done
+          exit 1
