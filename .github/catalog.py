@@ -1,7 +1,9 @@
 """Build Clips/catalog.txt from complete, metadata-registered MTV6 clips."""
+import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 
 # Same sixteen inks as the player's library view.
 INKS = [bytes.fromhex(s) for s in (
@@ -60,7 +62,7 @@ def label(meta, field, required=False):
     return value.strip()
 
 
-def item(folder):
+def item(folder, playback_key):
     meta = json.loads(small_text(folder / "metadata.json", 4096))
     if not isinstance(meta, dict) or type(meta.get("schema")) is not int or meta["schema"] != 1:
         raise ValueError("Expected metadata schema 1")
@@ -101,10 +103,10 @@ def item(folder):
             if i == 1:
                 stream.seek(16 + stride*min(count-1, fps))
                 preview = cover(stream.read(stride), w, h)
-    return "|".join(map(str, (folder.name, title, w, h, fps, total, audio, preview, subtitle)))
+    return "|".join(map(str, (playback_key, title, w, h, fps, total, audio, preview, subtitle)))
 
 
-def build():
+def build(normalize_spaces=False):
     root = Path("Clips")
     if root.is_symlink():
         raise ValueError("Invalid Clips directory")
@@ -113,16 +115,28 @@ def build():
     for folder in sorted(root.iterdir()):
         if folder.is_symlink() or not folder.is_dir():
             continue
-        if not re.fullmatch("[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}", folder.name):
-            print("::warning::Skipped a clip folder with an unsupported name. Keep the Studio folder name.")
+        # The v0.7 Lua reader accepts plain path components. Keep the title from metadata.
+        key = re.sub(" +", "-", folder.name) if normalize_spaces else folder.name
+        if not re.fullmatch("[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}", key):
+            print("::warning::Unsupported clip folder name. Use letters, digits, hyphens, underscores or dots.")
             continue
         if not regular(folder / "metadata.json"):
             print(f"::warning::Skipped {folder.name} because metadata.json is missing.")
             continue
         try:
-            items.append(item(folder))
+            line = item(folder, key)
         except (OSError, ValueError, OverflowError, RecursionError) as error:
             print(f"::warning::Skipped {folder.name}. {error}")
+            continue
+        if key != folder.name:
+            # Do not move incomplete uploads, merge folders, or replace another clip.
+            target = root / key
+            if target.exists() or target.is_symlink():
+                print(f"::warning::Skipped {folder.name}. {key} already exists. Give the new folder a unique name.")
+                continue
+            subprocess.run(["git", "mv", "--", str(folder), str(target)], check=True)
+            print(f"::notice::Renamed {folder.name} to {key} for MineTV playback.")
+        items.append(line)
     if len(items) > 200:
         raise ValueError("The MineTV menu supports up to 200 titles.")
     target = root / "catalog.txt"
@@ -134,4 +148,7 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--normalize-spaces", action="store_true",
+                        help="Stage Git renames for complete clips whose folder names contain spaces")
+    build(parser.parse_args().normalize_spaces)

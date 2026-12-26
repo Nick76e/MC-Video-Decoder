@@ -31,12 +31,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3; do
-            python3 -I .github/catalog.py
+            python3 -I .github/catalog.py --normalize-spaces
             git add -- Clips/catalog.txt
-            if git diff --cached --quiet -- Clips/catalog.txt; then
+            if git diff --cached --quiet -- Clips; then
               exit 0
             fi
-            git commit -m "Refresh MineTV movie list" -- Clips/catalog.txt
+            git commit -m "Refresh MineTV movie list"
             if git push origin HEAD:refs/heads/main; then
               exit 0
             fi
