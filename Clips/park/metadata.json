@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "db937980",
+  "title": "Park Walk",
+  "subtitle": "Standard edition",
+  "width": 160,
+  "height": 90,
+  "fps": 10,
+  "frames": 154,
+  "duration_seconds": 15.4,
+  "audio": true,
+  "chunks": 8
+}

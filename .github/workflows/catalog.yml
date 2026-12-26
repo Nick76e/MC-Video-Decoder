@@ -3,9 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - '*/*.mtv'
-      - '*/index.txt'
-      - '*/title.txt'
+      - 'Clips/**'
       - '.github/catalog.py'
       - '.github/workflows/catalog.yml'
   workflow_dispatch:
@@ -27,18 +25,18 @@ jobs:
         with:
           ref: main
           fetch-depth: 1
-      - name: List completed movies and update the menu
+      - name: Validate clip metadata and refresh the menu
         run: |
           set -eu
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3; do
             python3 -I .github/catalog.py
-            git add -- catalog.txt
-            if git diff --cached --quiet -- catalog.txt; then
+            git add -- Clips/catalog.txt
+            if git diff --cached --quiet -- Clips/catalog.txt; then
               exit 0
             fi
-            git commit -m "Refresh MineTV movie list" -- catalog.txt
+            git commit -m "Refresh MineTV movie list" -- Clips/catalog.txt
             if git push origin HEAD:refs/heads/main; then
               exit 0
             fi

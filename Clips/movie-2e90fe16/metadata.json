@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "2e90fe16",
+  "title": "My video",
+  "subtitle": "",
+  "width": 320,
+  "height": 180,
+  "fps": 20,
+  "frames": 680,
+  "duration_seconds": 34.0,
+  "audio": true,
+  "chunks": 9
+}

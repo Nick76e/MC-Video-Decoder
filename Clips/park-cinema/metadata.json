@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "46772fc3",
+  "title": "Park Walk - Cinema",
+  "subtitle": "Widescreen edition",
+  "width": 288,
+  "height": 120,
+  "fps": 20,
+  "frames": 307,
+  "duration_seconds": 15.35,
+  "audio": true,
+  "chunks": 8
+}
