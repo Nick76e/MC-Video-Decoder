@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "0f43a178",
+  "title": "Valheim Demo",
+  "subtitle": "",
+  "width": 320,
+  "height": 180,
+  "fps": 20,
+  "frames": 587,
+  "duration_seconds": 29.35,
+  "audio": true,
+  "chunks": 8
+}
