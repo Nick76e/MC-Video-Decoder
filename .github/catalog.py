@@ -53,7 +53,7 @@ def item(folder):
         return
     ident = fields[1]
     w,h,fps,total,per,audio = map(int, fields[2:])
-    if (w,h) not in ((64,24), (80,30), (160,60)) or fps not in (5,10,15,20):
+    if (w,h) not in ((64,24), (80,30), (144,40), (160,60)) or fps not in (5,10,15,20):
         return
     if audio not in (0,1) or per/fps not in (2,4,8,12) or not 1 <= total <= 99999*per:
         return
