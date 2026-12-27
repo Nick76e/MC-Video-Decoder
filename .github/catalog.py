@@ -1,8 +1,9 @@
-"""Register complete MTV6 and six-monitor MTW1 movies in separate MineTV menus."""
+"""Register complete MTV6 and six-monitor MTW1/MTW2 movies in separate MineTV menus."""
 import argparse
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 
 # Same sixteen inks as the player's library view.
@@ -70,33 +71,55 @@ def label(meta, field, required=False):
 
 
 def check_wall(folder, meta, index):
-    parsed = re.fullmatch(r"MTW1\n([0-9a-f]{8}) 492 162 (10|15|20) (\d+) (\d+) ([01]) ([01])\n",
+    parsed = re.fullmatch(r"MTW[12]\n([0-9a-f]{8}) 492 162 (10|15|20) (\d+) (\d+) ([01]) ([01])\n",
                           index, re.ASCII)
     if not parsed:
-        raise ValueError("Invalid 984x486 MTW1 index")
+        raise ValueError("Invalid 984x486 MTW1/MTW2 index")
     ident = parsed[1]
     fps, total, per, audio, bezel = map(int, parsed.groups()[1:])
     if per != fps or not 1 <= total <= 99999*per:
-        raise ValueError("MTW1 expects one-second chunks and 1 to 99999 chunks")
+        raise ValueError("Wall mode expects one-second chunks and 1 to 99999 chunks")
     chunks = (total + per - 1) // per
     check_metadata(meta, dict(id=ident, width=984, height=486, fps=fps, frames=total,
                               audio=bool(audio), chunks=chunks, screens=6,
                               quality="high", bezel=bool(bezel)))
     # Each computer streams one 164x162-cell column. Only the left carries audio.
+    compressed = index.startswith("MTW2\n")
+    magic = "MWD" if compressed else "MWC"
+    raw_bytes = 48 + 2*164*162
     for column in (1, 2, 3):
         source = folder / str(column)
         if source.is_symlink() or not source.is_dir():
             raise ValueError(f"Missing or invalid column {column}")
-        prefix = f"MWC{column}{ident}".encode("ascii")
-        stride = 48 + 2*164*162 + (audio*6000//fps if column == 1 else 0)
+        prefix = f"{magic}{column}{ident}".encode("ascii")
+        audio_bytes = audio*6000//fps if column == 1 else 0
         for i in range(1, chunks + 1):
             count = min(per, total - (i-1)*per)
-            packet = source / f"{i:05d}.mtv"
-            if not regular(packet) or packet.stat().st_size != 16 + count*stride:
-                raise ValueError(f"Missing or wrong size for {column}/{packet.name}")
-            with packet.open("rb") as stream:
-                if stream.read(16) != prefix + i.to_bytes(4, "big"):
-                    raise ValueError(f"Wrong column, movie or sequence number in {column}/{packet.name}")
+            parent = source
+            if compressed and chunks > 3000:
+                parent = source / f"{(i-1)//1000:03d}"
+                if (i-1) % 1000 == 0 and (parent.is_symlink() or not parent.is_dir()):
+                    raise ValueError(f"Missing or invalid group in column {column}")
+            packet = parent / f"{i:05d}.mtv"
+            if not regular(packet):
+                raise ValueError(f"Missing or invalid {column}/{packet.name}")
+            # Read only the header and frame directory, at most 56 bytes.
+            head_size = 16 + (2*count if compressed else 0)
+            with packet.open("rb", buffering=0) as stream:
+                head = stream.read(head_size)
+            if len(head) != head_size or head[:16] != prefix + i.to_bytes(4, "big"):
+                raise ValueError(f"Invalid header or sequence in {column}/{packet.name}")
+            size = head_size + count * audio_bytes
+            if compressed:
+                # A repeat (zero bytes) needs a previous frame in this chunk.
+                lengths = struct.unpack_from(f">{count}H", head, 16)
+                if lengths[0] == 0 or any(v and not 50 <= v <= raw_bytes for v in lengths):
+                    raise ValueError(f"Invalid frame length in {column}/{packet.name}")
+                size += sum(lengths)
+            else:
+                size += count * raw_bytes
+            if packet.stat().st_size != size:
+                raise ValueError(f"Wrong size for {column}/{packet.name}")
     return fps, total, audio, bezel
 
 
@@ -119,7 +142,7 @@ def item(folder, playback_key):
 
     # Mirror the Lua manifest parser. A partial upload must not appear playable.
     index = small_text(folder / "index.txt", 128).replace("\r\n", "\n")
-    if index.startswith("MTW1\n"):
+    if index.startswith(("MTW1\n", "MTW2\n")):
         info = check_wall(folder, meta, index)
         return True, "|".join(map(str, (playback_key, title, *info, subtitle)))
     parsed = re.fullmatch(r"MTV6\n([0-9a-f]{8}) (\d+) (\d+) (\d+) (\d+) (\d+) ([01])\n", index, re.ASCII)
