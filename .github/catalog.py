@@ -1,4 +1,4 @@
-"""Register complete MTV6 and six-monitor MTW1/MTW2 movies in separate MineTV menus."""
+"""Register complete MTV6 and six-monitor MTW1/MTW2/MTW3 movies in separate MineTV menus."""
 import argparse
 import json
 from pathlib import Path
@@ -70,29 +70,104 @@ def label(meta, field, required=False):
     return value.strip()
 
 
+def check_wall_packet(stream, prefix, second, count, audio_bytes, size, name, bundled=False):
+    # Read the one-second header and frame directory, at most 56 bytes.
+    compressed = prefix.startswith(b"MWD")
+    head_size = 16 + (2*count if compressed else 0)
+    head = stream.read(head_size)
+    rans = bundled and head.startswith(b"MWR")
+    if rans:
+        prefix = b"MWR" + prefix[3:]
+    if len(head) != head_size or head[:16] != prefix + second.to_bytes(4, "big"):
+        raise ValueError(f"Invalid header or sequence in {name} at second {second}")
+    raw_bytes = 48 + 2*164*162
+    payload = size - head_size - count * audio_bytes
+    if not compressed:
+        if payload != count * raw_bytes:
+            raise ValueError(f"Wrong size for {name}")
+        return
+    # A repeat (zero bytes) needs a previous frame in this second.
+    lengths = struct.unpack_from(f">{count}H", head, 16)
+    if rans:
+        # Only palettes, tags and the first frame's codebook precede the shared map stream.
+        if lengths[0] != 4146 or any(n not in (0, 50) for n in lengths[1:]):
+            raise ValueError(f"Invalid MWR frame directory in {name} at second {second}")
+        headers = sum(lengths)
+        if payload < headers + 4:
+            raise ValueError(f"Missing rANS data in {name} at second {second}")
+        stream.seek(headers, 1)
+        state = stream.read(4)
+        if len(state) != 4 or state[0] > 1 or int.from_bytes(state[1:], "big") < 65536:
+            raise ValueError(f"Invalid rANS header in {name} at second {second}")
+        return
+    if lengths[0] == 0 or any(v and not 50 <= v <= raw_bytes for v in lengths):
+        raise ValueError(f"Invalid frame length in {name} at second {second}")
+    if payload != sum(lengths):
+        raise ValueError(f"Wrong packet size in {name} at second {second}")
+
+
+def check_bundle(path, prefix, first, seconds, fps, total, audio_bytes):
+    name = f"{path.parent.name}/{path.name}"
+    if not regular(path):
+        raise ValueError(f"Missing or invalid {name}")
+    size = path.stat().st_size
+    with path.open("rb", buffering=0) as stream:
+        head_size = 16 + 4*seconds
+        head = stream.read(head_size)
+        header = b"MWB" + prefix[3:] + first.to_bytes(4, "big")
+        if len(head) != head_size or head[:16] != header:
+            raise ValueError(f"Invalid bundle header or sequence in {name}")
+        lengths = struct.unpack_from(f">{seconds}I", head, 16)
+        if head_size + sum(lengths) != size:
+            raise ValueError(f"Wrong bundle size for {name}")
+        # Each entry is independently seekable. Skip the video and audio payload.
+        offset = head_size
+        for second, length in enumerate(lengths, first):
+            count = min(fps, total - (second-1)*fps)
+            # GitHub Fit allows one 4096-byte codebook per column per second.
+            if not 16 + 2*count + 50 + count*audio_bytes <= length <= 4112 + count*(3373 + audio_bytes):
+                raise ValueError(f"Invalid Fit packet size in {name} at second {second}")
+            stream.seek(offset)
+            check_wall_packet(stream, prefix, second, count, audio_bytes, length, name, bundled=True)
+            offset += length
+    return size
+
+
 def check_wall(folder, meta, index):
-    parsed = re.fullmatch(r"MTW[12]\n([0-9a-f]{8}) 492 162 (10|15|20) (\d+) (\d+) ([01]) ([01])\n",
+    bundled = index.startswith("MTW3\n")
+    parsed = re.fullmatch(r"MTW[123]\n([0-9a-f]{8}) 492 162 (10|15|20) (\d+) (\d+) ([01]) ([01])"
+                          r"(?: (5|10|12|20|30))?\n",
                           index, re.ASCII)
-    if not parsed:
-        raise ValueError("Invalid 984x486 MTW1/MTW2 index")
+    if not parsed or bundled != bool(parsed[7]):
+        raise ValueError("Invalid 984x486 MTW1/MTW2/MTW3 index")
     ident = parsed[1]
-    fps, total, per, audio, bezel = map(int, parsed.groups()[1:])
+    fps, total, per, audio, bezel = map(int, parsed.groups()[1:6])
     if per != fps or not 1 <= total <= 99999*per:
         raise ValueError("Wall mode expects one-second chunks and 1 to 99999 chunks")
     chunks = (total + per - 1) // per
-    check_metadata(meta, dict(id=ident, width=984, height=486, fps=fps, frames=total,
-                              audio=bool(audio), chunks=chunks, screens=6,
-                              quality="high", bezel=bool(bezel)))
+    expected = dict(id=ident, width=984, height=486, fps=fps, frames=total,
+                    audio=bool(audio), chunks=chunks, screens=6, quality="high", bezel=bool(bezel))
+    if bundled:
+        interval = int(parsed[7])
+        expected.update(codec="MTW3", compression="fit", bundle_seconds=interval,
+                        bundles_per_column=(chunks + interval - 1) // interval)
+    check_metadata(meta, expected)
     # Each computer streams one 164x162-cell column. Only the left carries audio.
-    compressed = index.startswith("MTW2\n")
+    compressed = not index.startswith("MTW1\n")
     magic = "MWD" if compressed else "MWC"
-    raw_bytes = 48 + 2*164*162
+    media_bytes = 0
     for column in (1, 2, 3):
         source = folder / str(column)
         if source.is_symlink() or not source.is_dir():
             raise ValueError(f"Missing or invalid column {column}")
         prefix = f"{magic}{column}{ident}".encode("ascii")
         audio_bytes = audio*6000//fps if column == 1 else 0
+        if bundled:
+            for number, first in enumerate(range(1, chunks + 1, interval), 1):
+                seconds = min(interval, chunks - first + 1)
+                media_bytes += check_bundle(source / f"{number:05d}.mtb", prefix, first, seconds,
+                                            fps, total, audio_bytes)
+            continue
         for i in range(1, chunks + 1):
             count = min(per, total - (i-1)*per)
             parent = source
@@ -103,23 +178,11 @@ def check_wall(folder, meta, index):
             packet = parent / f"{i:05d}.mtv"
             if not regular(packet):
                 raise ValueError(f"Missing or invalid {column}/{packet.name}")
-            # Read only the header and frame directory, at most 56 bytes.
-            head_size = 16 + (2*count if compressed else 0)
             with packet.open("rb", buffering=0) as stream:
-                head = stream.read(head_size)
-            if len(head) != head_size or head[:16] != prefix + i.to_bytes(4, "big"):
-                raise ValueError(f"Invalid header or sequence in {column}/{packet.name}")
-            size = head_size + count * audio_bytes
-            if compressed:
-                # A repeat (zero bytes) needs a previous frame in this chunk.
-                lengths = struct.unpack_from(f">{count}H", head, 16)
-                if lengths[0] == 0 or any(v and not 50 <= v <= raw_bytes for v in lengths):
-                    raise ValueError(f"Invalid frame length in {column}/{packet.name}")
-                size += sum(lengths)
-            else:
-                size += count * raw_bytes
-            if packet.stat().st_size != size:
-                raise ValueError(f"Wrong size for {column}/{packet.name}")
+                check_wall_packet(stream, prefix, i, count, audio_bytes, packet.stat().st_size,
+                                  f"{column}/{packet.name}")
+    if bundled and (type(meta.get("media_bytes")) is not int or meta["media_bytes"] != media_bytes):
+        raise ValueError("Metadata media_bytes disagrees with the bundled files")
     return fps, total, audio, bezel
 
 
@@ -142,7 +205,7 @@ def item(folder, playback_key):
 
     # Mirror the Lua manifest parser. A partial upload must not appear playable.
     index = small_text(folder / "index.txt", 128).replace("\r\n", "\n")
-    if index.startswith(("MTW1\n", "MTW2\n")):
+    if index.startswith(("MTW1\n", "MTW2\n", "MTW3\n")):
         info = check_wall(folder, meta, index)
         return True, "|".join(map(str, (playback_key, title, *info, subtitle)))
     parsed = re.fullmatch(r"MTV6\n([0-9a-f]{8}) (\d+) (\d+) (\d+) (\d+) (\d+) ([01])\n", index, re.ASCII)
