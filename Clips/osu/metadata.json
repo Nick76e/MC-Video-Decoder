@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "923e6dc9",
+  "title": "osu!clip",
+  "subtitle": "",
+  "screens": 6,
+  "quality": "high",
+  "width": 984,
+  "height": 486,
+  "fps": 20,
+  "frames": 1474,
+  "duration_seconds": 73.7,
+  "audio": true,
+  "boost_quiet_audio": true,
+  "audio_cleanup": true,
+  "chunks": 74,
+  "bezel": true
+}
