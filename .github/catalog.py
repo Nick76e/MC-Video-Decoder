@@ -12,6 +12,13 @@ INKS = [bytes.fromhex(s) for s in (
 ).split()]
 
 
+# CC text dimensions map uniquely to the number of monitors and quality.
+PROFILES = {
+    (64, 24): (1, "low"), (80, 30): (1, "mid"), (160, 60): (1, "high"),
+    (72, 20): (2, "low"), (144, 40): (2, "mid"), (288, 80): (2, "high"),
+}
+
+
 def regular(p):
     return not p.is_symlink() and p.is_file()
 
@@ -76,13 +83,16 @@ def item(folder, playback_key):
         raise ValueError("Invalid MTV6 index")
     ident = parsed[1]
     w, h, fps, total, per, audio = map(int, parsed.groups()[1:])
-    if (w, h) not in ((64, 24), (80, 30), (144, 40), (160, 60)) or fps not in (5, 10, 15, 20):
+    if (w, h) not in PROFILES or fps not in (5, 10, 15, 20):
         raise ValueError("Unsupported frame size or rate")
-    if per not in (fps*2, fps*4, fps*8, fps*12) or not 1 <= total <= 99999*per:
+    if per not in (fps, fps*2, fps*4, fps*8, fps*12) or not 1 <= total <= 99999*per:
         raise ValueError("Invalid frame count or chunk interval")
     chunks = (total + per - 1) // per
     expected = dict(id=ident, width=2*w, height=3*h, fps=fps, frames=total,
                     audio=bool(audio), chunks=chunks)
+    # Studio 0.7 exports omitted these two fields. Read them as before.
+    if "screens" in meta or "quality" in meta:
+        expected["screens"], expected["quality"] = PROFILES[w, h]
     for key, value in expected.items():
         if type(meta.get(key)) is not type(value) or meta[key] != value:
             raise ValueError(f"Metadata disagrees with index.txt for {key}")
