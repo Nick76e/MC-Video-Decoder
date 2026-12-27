@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "54212801",
+  "title": "Valheim",
+  "subtitle": "",
+  "screens": 6,
+  "quality": "high",
+  "width": 984,
+  "height": 486,
+  "fps": 20,
+  "frames": 587,
+  "duration_seconds": 29.35,
+  "audio": true,
+  "boost_quiet_audio": true,
+  "chunks": 30,
+  "bezel": false
+}
