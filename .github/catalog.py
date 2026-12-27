@@ -1,4 +1,4 @@
-"""Register complete MTV6 and six-monitor MTW1/MTW2/MTW3 movies in separate MineTV menus."""
+"""Register complete MTV6/MTV7 and six-monitor MTW1/MTW2/MTW3 movies in separate MineTV menus."""
 import argparse
 import json
 from pathlib import Path
@@ -208,11 +208,13 @@ def item(folder, playback_key):
     if index.startswith(("MTW1\n", "MTW2\n", "MTW3\n")):
         info = check_wall(folder, meta, index)
         return True, "|".join(map(str, (playback_key, title, *info, subtitle)))
-    parsed = re.fullmatch(r"MTV6\n([0-9a-f]{8}) (\d+) (\d+) (\d+) (\d+) (\d+) ([01])\n", index, re.ASCII)
-    if not parsed:
-        raise ValueError("Invalid MTV6 index")
+    regrouped = index.startswith("MTV7\n")
+    parsed = re.fullmatch(r"MTV[67]\n([0-9a-f]{8}) (\d+) (\d+) (\d+) (\d+) (\d+) ([01])"
+                          r"(?: ([1248]))?\n", index, re.ASCII)
+    if not parsed or regrouped != bool(parsed[8]):
+        raise ValueError("Invalid MTV6/MTV7 index")
     ident = parsed[1]
-    w, h, fps, total, per, audio = map(int, parsed.groups()[1:])
+    w, h, fps, total, per, audio = map(int, parsed.groups()[1:7])
     if (w, h) not in PROFILES or fps not in (5, 10, 15, 20):
         raise ValueError("Unsupported frame size or rate")
     if per not in (fps, fps*2, fps*4, fps*8, fps*12) or not 1 <= total <= 99999*per:
@@ -220,6 +222,12 @@ def item(folder, playback_key):
     chunks = (total + per - 1) // per
     expected = dict(id=ident, width=2*w, height=3*h, fps=fps, frames=total,
                     audio=bool(audio), chunks=chunks)
+    if regrouped:
+        # MTV7 preserves the original DFPWM reset points inside larger MTV6 files.
+        reset = int(parsed[8])
+        if not audio or per <= fps*reset or per % (fps*reset):
+            raise ValueError("Invalid audio reset interval for MTV7")
+        expected["audio_reset_seconds"] = reset
     # Studio 0.7 exports omitted these two fields. Read them as before.
     if "screens" in meta or "quality" in meta:
         expected["screens"], expected["quality"] = PROFILES[w, h]
