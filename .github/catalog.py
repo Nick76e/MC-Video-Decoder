@@ -133,7 +133,19 @@ def check_bundle(path, prefix, first, seconds, fps, total, audio_bytes):
     return size
 
 
-def check_wall(folder, meta, index):
+def audio_rate(meta, pcm, audio, total, fps):
+    if pcm:
+        if not audio:
+            raise ValueError("PCM8 requires an audio track")
+        check_metadata(meta, dict(audio_codec="PCM8", audio_rate=48000, audio_channels=1,
+                                  audio_bytes=total*48000//fps, frames=total, fps=fps))
+        return 48000
+    if meta.get("audio_codec") == "PCM8":
+        raise ValueError("Missing PCM8 marker in index.txt")
+    return 6000 if audio else 0
+
+
+def check_wall(folder, meta, index, pcm=False):
     bundled = index.startswith("MTW3\n")
     parsed = re.fullmatch(r"MTW[123]\n([0-9a-f]{8}) 492 162 (10|15|20) (\d+) (\d+) ([01]) ([01])"
                           r"(?: (5|10|12|20|30))?\n",
@@ -152,6 +164,7 @@ def check_wall(folder, meta, index):
         expected.update(codec="MTW3", compression="fit", bundle_seconds=interval,
                         bundles_per_column=(chunks + interval - 1) // interval)
     check_metadata(meta, expected)
+    rate = audio_rate(meta, pcm, audio, total, fps)
     # Each computer streams one 164x162-cell column. Only the left carries audio.
     compressed = not index.startswith("MTW1\n")
     magic = "MWD" if compressed else "MWC"
@@ -161,7 +174,7 @@ def check_wall(folder, meta, index):
         if source.is_symlink() or not source.is_dir():
             raise ValueError(f"Missing or invalid column {column}")
         prefix = f"{magic}{column}{ident}".encode("ascii")
-        audio_bytes = audio*6000//fps if column == 1 else 0
+        audio_bytes = rate//fps if column == 1 else 0
         if bundled:
             for number, first in enumerate(range(1, chunks + 1, interval), 1):
                 seconds = min(interval, chunks - first + 1)
@@ -205,8 +218,13 @@ def item(folder, playback_key):
 
     # Mirror the Lua manifest parser. A partial upload must not appear playable.
     index = small_text(folder / "index.txt", 128).replace("\r\n", "\n")
+    pcm = index.endswith(" PCM8\n")
+    if pcm:
+        index = index[:-6] + "\n"
+        if index.startswith("MTV7\n"):
+            raise ValueError("MTV7 is reserved for regrouped DFPWM audio")
     if index.startswith(("MTW1\n", "MTW2\n", "MTW3\n")):
-        info = check_wall(folder, meta, index)
+        info = check_wall(folder, meta, index, pcm)
         return True, "|".join(map(str, (playback_key, title, *info, subtitle)))
     regrouped = index.startswith("MTV7\n")
     parsed = re.fullmatch(r"MTV[67]\n([0-9a-f]{8}) (\d+) (\d+) (\d+) (\d+) (\d+) ([01])"
@@ -233,11 +251,12 @@ def item(folder, playback_key):
         expected["screens"], expected["quality"] = PROFILES[w, h]
     check_metadata(meta, expected)
 
+    rate = audio_rate(meta, pcm, audio, total, fps)
     stride = 48 + 2*w*h
     for i in range(1, chunks + 1):
         packet = folder / f"{i:05d}.mtv"
         count = min(per, total - (i-1)*per)
-        size = 16 + count * (stride + audio*6000//fps)
+        size = 16 + count * (stride + rate//fps)
         if size > 1800000 or not regular(packet) or packet.stat().st_size != size:
             raise ValueError(f"Missing or wrong size for {packet.name}")
         with packet.open("rb") as stream:
