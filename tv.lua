@@ -1,6 +1,7 @@
--- MineTV 1.3F / Phase 2
--- MineTV build 1306
--- Run tv on the controller first, then on the two wired renderers.
+-- MineTV 1.3G / Phase 2
+-- MineTV build 1307
+-- Start tv on the main computer. Run tv pair once on each wired renderer.
+-- Run tv unpair to remove the local MineTV startup hook or forget wake IDs.
 -- The controller remembers the monitor names and order. Tap Edit layout to change.
 -- Media comes only from the configured public GitHub repository.
 -- CC cannot cancel a GET. Close any response that arrives after leaving a movie.
@@ -1099,7 +1100,7 @@ local function runMovie(base,primary,secondary)
   end
   return true,summary,backToLibrary
 end
--- MineTV 1.3F / monitor library. The catalog is plain data. No remote Lua runs.
+-- MineTV 1.3G / monitor library. The catalog is plain data. No remote Lua runs.
 local preset = "Nick76e/MC-Video-Decoder/main"
 local host="https://raw.githubusercontent.com/"
 local first,second=...
@@ -1457,7 +1458,7 @@ local function library(m,other,root,fallback)
   end
   local function loop()
     setup()
-    print("MineTV 1.3F  |  Video library  |  S speakers")
+    print("MineTV 1.3G  |  Video library  |  S speakers")
     print("Up/Down select | Enter play | R force refresh")
     print("A auto sync (5s) | Left/Right pages | Q Home")
     local initial=true
@@ -2500,7 +2501,7 @@ function control.serviceMixer(t)
     mix.since=t
   elseif t-mix.since>2000 then
     control.speakers(t)
-    print("Check center renderer and install tv.lua 1.3F.")
+    print("Check center renderer and install tv.lua 1.3G.")
   end
 end
 function control.library(note)
@@ -2762,7 +2763,7 @@ function sync.status(t,i)
   if p.root~=root then return labels[i].." has a different repository" end
   if movie and ((movie.pcm8 and p.pcm8~=true) or
       (movie.compressed and (p.codec~=3 or (movie.span and p.bundles~=1)))) then
-    return "Update tv.lua on "..labels[i].." to v1.3F"
+    return "Update tv.lua on "..labels[i].." to v1.3G"
   end
   if p.session~=boot or p.gen~=gen then return "Syncing "..labels[i] end
   if p.failure then return labels[i].."  "..p.failure end
@@ -3815,7 +3816,7 @@ local function homeMenu(last,warning,updateWall)
     if not edit and not mode then
       local row=full and 38 or h-1
       bar(1,full and 37 or row,w-19,footer,8)
-      if full then bar(1,39,w-19,"MineTV 1.3F   /   "..name,7) end
+      if full then bar(1,39,w-19,"MineTV 1.3G   /   "..name,7) end
       block(w-18,row-1,17,3,9)
       bar(w-18,row,17,"Update",15,9)
     else
@@ -3954,7 +3955,210 @@ end
 
 -- One controller per dedicated cable. This first-start election makes
 -- plugging in extra renderers independent of peripheral numbering.
-local function touchTV()
+-- Each renderer opts in at its own keyboard. Startup only runs the local
+-- player. A paired machine waits for its controller and never elects itself.
+local boot={}
+do
+  local hook,wake="/startup/minetv.lua","/.minetv-wake"
+  local function valid(n)
+    return type(n)=="number" and n>=0 and n<2147483648 and n%1==0
+  end
+  local function readSmall(path)
+    if not fs or not fs.exists(path) or fs.isDir(path) then return end
+    local h=fs.open(path,"r")
+    if not h then return end
+    local ok,s=pcall(h.read,512)
+    pcall(h.close)
+    if ok and s and #s<512 then return s end
+  end
+  local function put(path,data,old)
+    local tmp,bak="/.minetv-pair.part","/.minetv-pair.prev"
+    assert(not fs.exists(tmp) and not fs.exists(bak),"Check /.minetv-pair files first")
+    assert(not fs.isReadOnly("/"),"Disk is read-only")
+    local h=assert(fs.open(tmp,"w"))
+    local ok=pcall(h.write,data)
+    local closed=pcall(h.close)
+    if not ok or not closed or readSmall(tmp)~=data then
+      if fs.exists(tmp) then fs.delete(tmp) end
+      error("Cannot save pairing. Check free space.",0)
+    end
+    local saved=false
+    local good,why=pcall(function()
+      if old then
+        assert(readSmall(path)==old,"Pairing changed")
+        fs.move(path,bak)
+        saved=true
+      else assert(not fs.exists(path),"File already exists") end
+      fs.move(tmp,path)
+    end)
+    if not good then
+      if saved and not fs.exists(path) then fs.move(bak,path) end
+      if fs.exists(tmp) then fs.delete(tmp) end
+      error(why,0)
+    end
+    if saved then fs.delete(bak) end
+  end
+  local function runner(id)
+    return ('-- MineTV paired renderer %d\nif fs.exists("/tv.lua") then\n  shell.run("/tv.lua","standby","%d")\nend\n'):format(id,id)
+  end
+  function boot.saved()
+    local s=readSmall(hook)
+    local id=s and tonumber(s:match("^%-%- MineTV paired renderer (%d+)"))
+    if valid(id) and runner(id)==s then return id end
+  end
+  function boot.install(id)
+    assert(valid(id) and id~=os.getComputerID(),"Invalid main computer ID")
+    if boot.saved()==id then return end
+    assert(not fs.exists(hook),"Keeping "..hook..". Check it before pairing.")
+    assert(not fs.exists("/startup") or fs.isDir("/startup"),"Existing /startup file. Kept unchanged.")
+    assert(not settings or not settings.get or settings.get("shell.allow_startup")~=false,
+      "shell.allow_startup is off. Enable startup before pairing.")
+    assert(fs.exists("/tv.lua"),"Install the player at /tv.lua first")
+    if not fs.exists("/startup") then fs.makeDir("/startup") end
+    put(hook,runner(id))
+    if fs.exists("/startup.lua") then print("Your startup.lua must finish before standby.") end
+  end
+  local function packed(ids)
+    return "MineTV wake 1\n"..table.concat(ids,",").."\n"
+  end
+  local function list()
+    if not fs or not fs.exists(wake) then return {} end
+    local s=readSmall(wake)
+    local raw=s and s:match("^MineTV wake 1\n([%d,]+)\n$")
+    if not raw then return end
+    local ids={}
+    for n in raw:gmatch("%d+") do
+      n=tonumber(n)
+      if not valid(n) or n==os.getComputerID() or #ids>1 or ids[1]==n then return end
+      ids[#ids+1]=n
+    end
+    if #ids>0 and packed(ids)==s then return ids,s end
+  end
+  function boot.remove()
+    if boot.saved() then
+      fs.delete(hook)
+      print("Renderer unpaired. Manual startup restored.")
+    elseif fs.exists(wake) then
+      assert(list(),"Keeping unrecognized "..wake)
+      fs.delete(wake)
+      print("Forgot wake IDs. Unpair the renderers too.")
+    else print("No MineTV pairing on this computer.") end
+  end
+  function boot.remember(n)
+    local ids,old=list()
+    assert(ids,"Keeping unrecognized "..wake)
+    for _,k in ipairs(ids) do if k==n then return end end
+    assert(#ids<2,"Two wake IDs saved. Run tv unpair here to reset.")
+    ids[#ids+1]=n
+    table.sort(ids)
+    put(wake,packed(ids),old)
+    print("Remembered renderer #"..n.." for power-on.")
+  end
+  function boot.power()
+    local ids=list()
+    if not ids or #ids==0 then return end
+    local want={}
+    for _,n in ipairs(ids) do want[n]=true end
+    peripheral.find("computer",function(_,pc)
+      pcall(function()
+        local n=pc.getID()
+        if want[n] then
+          want[n]=nil
+          if pc.isOn()==false then
+            pc.turnOn()
+            print("Starting renderer #"..n)
+          end
+        end
+      end)
+      return false
+    end)
+    for _,n in ipairs(ids) do
+      if want[n] then print("PC #"..n.." hidden. Enable its wired modem for power-on.") end
+    end
+  end
+  function boot.wait(repo,want,scan)
+    local port=47159
+    local m,side,opened
+    local function release()
+      if opened then pcall(m.close,port) end
+      m,side,opened=nil,nil,nil
+    end
+    local function connect()
+      m=peripheral.find("modem",function(_,p) return not p.isWireless() end)
+      if m then
+        side=peripheral.getName(m)
+        opened=not m.isOpen(port)
+        if opened then m.open(port) end
+      else print("Waiting for a wired modem. Q exits.") end
+    end
+    local function listen()
+      connect()
+      local timer=scan and os.startTimer(2)
+      local found
+      while true do
+        local e,a,b,c,p=os.pullEvent()
+        if e=="key" and a==keys.q then return end
+        if e=="peripheral_detach" and a==side then release() connect()
+        elseif e=="peripheral" and not m then connect()
+        elseif e=="timer" and timer and a==timer then
+          assert(found,"No controller found. Start tv on the main PC first.")
+          return found
+        elseif m and e=="modem_message" and a==side and b==port and c==port and type(p)=="table"
+            and p.v=="MT6H" and p.boot==1 and p.root==repo and not p.done and not p.paired
+            and valid(p.uid) and p.uid~=os.getComputerID() and (not want or p.uid==want)
+            and type(p.born)=="number" and p.born>=0 and p.born<=now()+1500
+            and p.owner==p.me and p.me==tostring(p.uid).."-"..tostring(p.born) then
+          if not scan then return p end
+          assert(not found or found.uid==p.uid,"Several controllers. Use tv pair ID.")
+          found=p
+        end
+      end
+    end
+    local ok,result=pcall(listen)
+    release()
+    if not ok then error(result,0) end
+    return result
+  end
+  function boot.start(play,mode,arg)
+    local saved=boot.saved()
+    if mode=="standby" then
+      assert(saved and tostring(saved)==arg,"Check /startup/minetv.lua. Run tv pair to set up.")
+    elseif mode=="pair" then
+      if arg then
+        assert(arg:match("^%d+$") and valid(tonumber(arg)) and tonumber(arg)~=os.getComputerID(),
+          "Use tv pair with the main computer's ID")
+      end
+      assert(not saved or not arg or saved==tonumber(arg),"Run tv unpair before changing controllers.")
+    elseif not saved then
+      local result=play()
+      if result~="paired" then return result end
+      saved=assert(boot.saved(),"Check the MineTV startup file")
+    end
+    local repo=source(preset~="" and preset or "Nick76e/MC-Video-Decoder/main")
+    local leader
+    if not saved then
+      print("Looking for the main MineTV computer...")
+      leader=boot.wait(repo,tonumber(arg),true)
+      if not leader then return end
+      saved=leader.uid
+      boot.install(saved)
+      print("Paired with controller #"..saved)
+    end
+    while true do
+      if not leader then
+        print("Standby / main #"..saved.." / Q for shell")
+        leader=boot.wait(repo,saved,false)
+      end
+      if not leader then return end
+      local result=play(leader)
+      if type(result)=="number" then return result end
+      if result=="quit" then return end
+      leader=nil
+    end
+  end
+end
+
+local function touchTV(leaderPacket)
   local config=preset~="" and preset or "Nick76e/MC-Video-Decoder/main"
   local repo,folder=source(config)
   local direct=folder:match("^Clips/([%w_.%-]+)$")
@@ -3969,10 +4173,12 @@ local function touchTV()
   local updater=makeUpdater()
   local updateOpened=false
   local owner,live,stamp,seq=nil,nil,0,0
+  local paired=leaderPacket and leaderPacket.uid
+  local remembered={}
   local lastLeader=born
   local function tell(ending)
     if not modem then return end
-    local p={v="MT6H",updates=1,root=repo,uid=id,born=born,me=me,owner=owner,done=ending,ack=bus.finished}
+    local p={v="MT6H",updates=1,boot=1,paired=paired,root=repo,uid=id,born=born,me=me,owner=owner,done=ending,ack=bus.finished}
     if owner==me and live then
       p.run=live.run
       p.mid,p.right=live[2],live[3]
@@ -3986,6 +4192,8 @@ local function touchTV()
     if a~=side or b~=port or c~=port or type(p)~="table" or p.v~="MT6H" or p.root~=repo
       or type(p.uid)~="number" or p.uid==id or type(p.born)~="number" or p.born<0
       or p.born>now()+1500 or p.me~=tostring(p.uid).."-"..tostring(p.born) then return end
+    if paired and (p.uid~=paired or p.me~=owner) then return end
+    if p.paired and p.paired~=id then return end
     local t=now()
     if p.done then
       members[p.me]=nil
@@ -3994,6 +4202,12 @@ local function touchTV()
     end
     p.at=t
     members[p.me]=p
+    if owner==me and p.owner==me and p.paired==id and p.boot==1 and not remembered[p.uid]
+       and p.uid%1==0 and p.uid<2147483648 then
+      remembered[p.uid]=true
+      local good,reason=pcall(boot.remember,p.uid)
+      if not good then printError("Wake ID not saved / "..tostring(reason)) end
+    end
     if p.me==owner and p.owner==owner then
       lastLeader=t
       local role=p.mid==me and 2 or p.right==me and 3
@@ -4020,6 +4234,12 @@ local function touchTV()
   local function elect()
     if not modem then owner=me return end
     if opened then modem.open(port) end
+    if paired then
+      owner=leaderPacket.me
+      accept(side,port,port,leaderPacket)
+      tell()
+      return
+    end
     tell()
     -- Computers starting within a few ticks may have missed the first packet.
     local repeatAt=os.startTimer(.25)
@@ -4032,11 +4252,15 @@ local function touchTV()
     end
     local best={born=born,uid=id,me=me}
     for _,p in pairs(members) do
-      if p.born<best.born or (p.born==best.born and p.uid<best.uid) then best=p end
+      if not p.paired and (p.born<best.born or (p.born==best.born and p.uid<best.uid)) then best=p end
     end
     owner=best.me
     lastLeader=now()
     tell()
+    if owner==me then
+      local ok,why=pcall(boot.power)
+      if not ok then printError("Check renderer power / "..tostring(why)) end
+    end
   end
   local function network()
     local timer=os.startTimer(.25)
@@ -4061,6 +4285,11 @@ local function touchTV()
     updateOpened=not modem.isOpen(updater.port)
     if updateOpened then modem.open(updater.port) end
     print("MineTV  /  Renderer ready")
+    if paired then
+      print("Auto-start paired with #"..paired)
+    else
+      print("Press P to pair for automatic startup.")
+    end
     print("Choose 6 screens on the controller.")
     while not bus.endAll do
       if bus.job and bus.job~=previous then
@@ -4085,7 +4314,20 @@ local function touchTV()
           if restart then bus.restart=restart return end
         elseif discard(e,a,b,c) then
           -- Previous download finished during the hand-off.
-        elseif e=="key" and a==keys.q then return end
+        elseif e=="key" and a==keys.p and not bus.job then
+          if paired then print("Already paired with #"..paired)
+          elseif not leader or leader.boot~=1 or leader.owner~=owner or now()-leader.at>2500 then
+            printError("Wait for the main PC to run MineTV 1.3G.")
+          else
+            local target=leader.uid
+            local ok,why=pcall(boot.install,target)
+            if ok then
+              paired=target
+              print("Auto-start paired with #"..paired)
+              tell()
+            else printError(why) end
+          end
+        elseif e=="key" and a==keys.q then bus.leave=true return end
       end
     end
   end
@@ -4104,7 +4346,8 @@ local function touchTV()
     return ok,info,restart
   end
   local function controller()
-    print("MineTV 1.3F  /  Controller")
+    print("MineTV 1.3G  /  Controller #"..id)
+    print("Auto-start setup / press P on each renderer.")
     print("Choose your layout on the monitor.")
     local last,warning
     while true do
@@ -4150,6 +4393,7 @@ local function touchTV()
     end
   end
   local function run()
+    if paired and not modem then return end
     elect()
     local task=owner==me and controller or worker
     if modem then parallel.waitForAny(network,task) else task() end
@@ -4159,11 +4403,14 @@ local function touchTV()
   if updateOpened then pcall(modem.close,updater.port) end
   if opened then pcall(modem.close,port) end
   if not ok then error(err,0) end
-  return bus.restart
+  if bus.leave then return "quit" end
+  if bus.restart then return bus.restart end
+  if paired then return "paired" end
 end
 
 local function main()
-  if not first then return touchTV() end
+  if first=="unpair" then return boot.remove() end
+  if not first or first=="pair" or first=="standby" then return boot.start(touchTV,first,second) end
   if first=="update" or first=="receive" or first=="restore" then
     local method=first=="update" and (second=="solo" and "solo" or "send") or first
     local ok,info=makeUpdater().run(method)
