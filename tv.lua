@@ -1,7 +1,9 @@
--- MineTV 1.3G / Phase 2
--- MineTV build 1307
+-- MineTV 1.3H / Phase 2
+-- MineTV build 1308
 -- Start tv on the main computer. Run tv pair once on each wired renderer.
--- Run tv unpair to remove the local MineTV startup hook or forget wake IDs.
+-- Press P on each renderer for automatic wake. Share its wired modem.
+-- Renderers power off when the controller exits or misses four seconds of heartbeats.
+-- Press Q on an idle renderer for shell access. Use tv unpair to remove its hook.
 -- The controller remembers the monitor names and order. Tap Edit layout to change.
 -- Media comes only from the configured public GitHub repository.
 -- CC cannot cancel a GET. Close any response that arrives after leaving a movie.
@@ -1100,7 +1102,7 @@ local function runMovie(base,primary,secondary)
   end
   return true,summary,backToLibrary
 end
--- MineTV 1.3G / monitor library. The catalog is plain data. No remote Lua runs.
+-- MineTV 1.3H / monitor library. The catalog is plain data. No remote Lua runs.
 local preset = "Nick76e/MC-Video-Decoder/main"
 local host="https://raw.githubusercontent.com/"
 local first,second=...
@@ -1458,7 +1460,7 @@ local function library(m,other,root,fallback)
   end
   local function loop()
     setup()
-    print("MineTV 1.3G  |  Video library  |  S speakers")
+    print("MineTV 1.3H  |  Video library  |  S speakers")
     print("Up/Down select | Enter play | R force refresh")
     print("A auto sync (5s) | Left/Right pages | Q Home")
     local initial=true
@@ -2501,7 +2503,7 @@ function control.serviceMixer(t)
     mix.since=t
   elseif t-mix.since>2000 then
     control.speakers(t)
-    print("Check center renderer and install tv.lua 1.3G.")
+    print("Check center renderer and install tv.lua 1.3H.")
   end
 end
 function control.library(note)
@@ -2763,7 +2765,7 @@ function sync.status(t,i)
   if p.root~=root then return labels[i].." has a different repository" end
   if movie and ((movie.pcm8 and p.pcm8~=true) or
       (movie.compressed and (p.codec~=3 or (movie.span and p.bundles~=1)))) then
-    return "Update tv.lua on "..labels[i].." to v1.3G"
+    return "Update tv.lua on "..labels[i].." to v1.3H"
   end
   if p.session~=boot or p.gen~=gen then return "Syncing "..labels[i] end
   if p.failure then return labels[i].."  "..p.failure end
@@ -3389,6 +3391,10 @@ local function makeUpdater()
     local timer=os.startTimer(wait)
     while true do
       local e,a,b,c,p=os.pullEvent()
+      if tx.wall and tx.wall.endAll and not tx.final then
+        os.cancelTimer(timer)
+        error("Controller disconnected during update",0)
+      end
       if e=="timer" and a==timer then return end
       if e=="peripheral_detach" and a==tx.side then error("Wired modem disconnected",0) end
       if e=="key" and keys and a==keys.q and not tx.final then error("Update cancelled",0) end
@@ -3481,7 +3487,14 @@ local function makeUpdater()
     end
     tx.host,tx.session=hello.from,hello.session
     tx.report("Checking release with GitHub")
-    tx.meta=manifest()
+    if tx.wall then
+      -- Don't leave an idle renderer stuck in a slow manifest request if
+      -- its controller goes away. No staging file exists at this point.
+      parallel.waitForAny(function() tx.meta=manifest() end,function()
+        while not tx.wall.endAll do os.pullEvent() end
+      end)
+      check(tx.meta and not tx.wall.endAll,"Controller disconnected during update")
+    else tx.meta=manifest() end
     local m=tx.meta
     check(hello.hash==m.hash,"Release mismatch. Try again later.")
     inspect(tx)
@@ -3532,7 +3545,7 @@ local function makeUpdater()
   end
   function U.run(mode,opt)
     opt=opt or {}
-    local tx={id=os.getComputerID(),report=opt.report or print,group=opt.group or "setup",auto=opt.auto}
+    local tx={id=os.getComputerID(),report=opt.report or print,group=opt.group or "setup",auto=opt.auto,wall=opt.wall}
     local function work()
       if mode=="restore" then return restore() end
       if mode~="solo" then
@@ -3816,7 +3829,7 @@ local function homeMenu(last,warning,updateWall)
     if not edit and not mode then
       local row=full and 38 or h-1
       bar(1,full and 37 or row,w-19,footer,8)
-      if full then bar(1,39,w-19,"MineTV 1.3G   /   "..name,7) end
+      if full then bar(1,39,w-19,"MineTV 1.3H   /   "..name,7) end
       block(w-18,row-1,17,3,9)
       bar(w-18,row,17,"Update",15,9)
     else
@@ -4054,11 +4067,14 @@ do
     put(wake,packed(ids),old)
     print("Remembered renderer #"..n.." for power-on.")
   end
-  function boot.power()
+  function boot.power(joined)
     local ids=list()
     if not ids or #ids==0 then return end
     local want={}
-    for _,n in ipairs(ids) do want[n]=true end
+    for _,n in ipairs(ids) do
+      if not joined or not joined[n] then want[n]=true end
+    end
+    if not next(want) then return end
     peripheral.find("computer",function(_,pc)
       pcall(function()
         local n=pc.getID()
@@ -4073,8 +4089,9 @@ do
       return false
     end)
     for _,n in ipairs(ids) do
-      if want[n] then print("PC #"..n.." hidden. Enable its wired modem for power-on.") end
+      if want[n] and not joined then print("PC #"..n.." hidden. Enable its wired modem for power-on.") end
     end
+    return true
   end
   function boot.wait(repo,want,scan)
     local port=47159
@@ -4176,9 +4193,14 @@ local function touchTV(leaderPacket)
   local paired=leaderPacket and leaderPacket.uid
   local remembered={}
   local lastLeader=born
+  local leaderID,leaderBorn,recheckAt
+  local function stopSession(reason)
+    bus.endAll=true
+    if owner and owner~=me then bus.powerOff=reason end
+  end
   local function tell(ending)
     if not modem then return end
-    local p={v="MT6H",updates=1,boot=1,paired=paired,root=repo,uid=id,born=born,me=me,owner=owner,done=ending,ack=bus.finished}
+    local p={v="MT6H",updates=1,boot=1,paired=paired,root=repo,uid=id,born=born,me=me,owner=owner,done=ending,ack=bus.finished,drawing=bus.drawing}
     if owner==me and live then
       p.run=live.run
       p.mid,p.right=live[2],live[3]
@@ -4192,12 +4214,20 @@ local function touchTV(leaderPacket)
     if a~=side or b~=port or c~=port or type(p)~="table" or p.v~="MT6H" or p.root~=repo
       or type(p.uid)~="number" or p.uid==id or type(p.born)~="number" or p.born<0
       or p.born>now()+1500 or p.me~=tostring(p.uid).."-"..tostring(p.born) then return end
-    if paired and (p.uid~=paired or p.me~=owner) then return end
     if p.paired and p.paired~=id then return end
+    -- A quick relaunch can precede the old heartbeat timeout. Only the same
+    -- controller, actually leading a newer session, can take over in place.
+    if owner and owner~=me and p.uid==leaderID and p.born>leaderBorn
+        and p.owner==p.me and not p.done and not p.paired and p.boot==1 then
+      members[owner]=nil
+      owner,leaderBorn=p.me,p.born
+      bus.job,bus.finished=nil,nil
+    end
+    if paired and (p.uid~=paired or p.me~=owner) then return end
     local t=now()
     if p.done then
       members[p.me]=nil
-      if p.me==owner then bus.endAll=true end
+      if p.me==owner and p.owner==owner then stopSession("Controller exited") end
       return
     end
     p.at=t
@@ -4236,6 +4266,7 @@ local function touchTV(leaderPacket)
     if opened then modem.open(port) end
     if paired then
       owner=leaderPacket.me
+      leaderID,leaderBorn=leaderPacket.uid,leaderPacket.born
       accept(side,port,port,leaderPacket)
       tell()
       return
@@ -4252,14 +4283,18 @@ local function touchTV(leaderPacket)
     end
     local best={born=born,uid=id,me=me}
     for _,p in pairs(members) do
-      if not p.paired and (p.born<best.born or (p.born==best.born and p.uid<best.uid)) then best=p end
+      -- An old renderer may still be draining a lost session.
+      if not p.paired and (not p.owner or p.owner==p.me)
+          and (p.born<best.born or (p.born==best.born and p.uid<best.uid)) then best=p end
     end
     owner=best.me
+    leaderID,leaderBorn=best.uid,best.born
     lastLeader=now()
     tell()
     if owner==me then
       local ok,why=pcall(boot.power)
-      if not ok then printError("Check renderer power / "..tostring(why)) end
+      if not ok then printError("Check renderer power / "..tostring(why))
+      elseif why then recheckAt=now()+1500 end
     end
   end
   local function network()
@@ -4271,10 +4306,22 @@ local function touchTV(leaderPacket)
         timer=os.startTimer(.25)
         local t=now()
         for k,p in pairs(members) do if t-p.at>3000 then members[k]=nil end end
-        if owner~=me and t-lastLeader>4000 then bus.endAll=true end
-        if owner==me then assign() end
-        if t-stamp>=500 then tell() end
-      elseif e=="peripheral_detach" and a==side then bus.endAll=true end
+        if owner~=me and t-lastLeader>=4000 then stopSession("Controller timed out") end
+        if owner==me then
+          -- A renderer may have been just about to power off at the first
+          -- check. Look once more for saved PCs still absent from this run.
+          if recheckAt and t>=recheckAt then
+            recheckAt=nil
+            local joined={}
+            for _,p in pairs(members) do
+              if p.owner==me then joined[p.uid]=true end
+            end
+            pcall(boot.power,joined)
+          end
+          assign()
+        end
+        if not bus.endAll and t-stamp>=500 then tell() end
+      elseif e=="peripheral_detach" and a==side then stopSession("Wired modem detached") end
     end
     os.cancelTimer(timer)
     -- Allow an active renderer to restore its displays in the UI coroutine.
@@ -4290,25 +4337,30 @@ local function touchTV(leaderPacket)
     else
       print("Press P to pair for automatic startup.")
     end
+    print("Powers off when controller exits.")
+    print("Q here for shell while idle.")
     print("Choose 6 screens on the controller.")
     while not bus.endAll do
       if bus.job and bus.job~=previous then
         previous=bus.job
+        bus.drawing=true
         local ok,err=pcall(wallPlayer,bus,bus.role,bus.pair,repo,nil,bus.job)
+        bus.drawing=nil
         bus.finished=previous
-        pcall(tell)
+        if not bus.endAll then pcall(tell) end
         if not ok then
           if tostring(err)=="Terminated" then error(err,0) end
           printError(err)
         end
-        print("Waiting for the next wall session.")
+        if not bus.endAll then print("Waiting for the next wall session.") end
       else
         local e,a,b,c,p=os.pullEvent()
+        if bus.endAll then break end
         local leader=members[owner]
         if updater.packet(side,e,a,b,c,p) and p.kind=="hello" and not bus.job
             and leader and p.group==owner and p.host==leader.uid and p.from==leader.uid
             and (p.a==id or p.b==id) and now()-lastRequest>5000 then
-          local ok,info,restart=updater.run("receive",{hello=p,group=owner,auto=true,modem=modem})
+          local ok,info,restart=updater.run("receive",{hello=p,group=owner,auto=true,modem=modem,wall=bus})
           lastRequest=now()
           if ok then print(info) else printError(info) end
           if restart then bus.restart=restart return end
@@ -4317,7 +4369,7 @@ local function touchTV(leaderPacket)
         elseif e=="key" and a==keys.p and not bus.job then
           if paired then print("Already paired with #"..paired)
           elseif not leader or leader.boot~=1 or leader.owner~=owner or now()-leader.at>2500 then
-            printError("Wait for the main PC to run MineTV 1.3G.")
+            printError("Wait for the main PC to run MineTV 1.3G or newer.")
           else
             local target=leader.uid
             local ok,why=pcall(boot.install,target)
@@ -4346,7 +4398,25 @@ local function touchTV(leaderPacket)
     return ok,info,restart
   end
   local function controller()
-    print("MineTV 1.3G  /  Controller #"..id)
+    -- A previous renderer can still own the saved Home panel after a fast
+    -- restart. Wait for it to finish restoring the panel before drawing Home.
+    local pending={}
+    for name,p in pairs(members) do
+      if p.owner and p.owner~=p.me and p.owner~=me then pending[name]=true end
+    end
+    if next(pending) then
+      local timeout=os.startTimer(1)
+      while next(pending) do
+        local e,a=os.pullEvent()
+        if e=="timer" and a==timeout then break end
+        for name in pairs(pending) do
+          local p=members[name]
+          if not p or (p.owner==me and not p.drawing) then pending[name]=nil end
+        end
+      end
+      os.cancelTimer(timeout)
+    end
+    print("MineTV 1.3H  /  Controller #"..id)
     print("Auto-start setup / press P on each renderer.")
     print("Choose your layout on the monitor.")
     local last,warning
@@ -4402,9 +4472,16 @@ local function touchTV(leaderPacket)
   if owner==me then pcall(tell,true) end
   if updateOpened then pcall(modem.close,updater.port) end
   if opened then pcall(modem.close,port) end
-  if not ok then error(err,0) end
-  if bus.leave then return "quit" end
+  -- Release the panels and owned modem channels before cutting power. A
+  -- coordinated update also ends the old session, but must relaunch instead.
   if bus.restart then return bus.restart end
+  if bus.leave then return "quit" end
+  if bus.powerOff and owner and owner~=me then
+    print(bus.powerOff..". Powering off.")
+    if os.shutdown then os.shutdown() end
+    return "quit"
+  end
+  if not ok then error(err,0) end
   if paired then return "paired" end
 end
 

@@ -17,17 +17,24 @@ wget https://raw.githubusercontent.com/Nick76e/MC-Video-Decoder/main/update.lua 
 
 ## Launch all three from the main computer
 
-On an existing 1.3F wall, use **Home > Update > Update all 3** first. Wait for the controller to reopen Home and for both secondaries to say **Renderer ready**.
+On a 1.3F or 1.3G wall, use **Home > Update > Update all 3** first. Wait for Home and both **Renderer ready** messages. Existing pairings carry over.
 
-1. While the controller stays at Home, press **P** once on each renderer's keyboard. Each should show **Auto-start paired with #** followed by the main computer ID. A renderer at the shell can instead run `tv pair` while the controller is on Home.
-2. For power-on from a full shutdown, enable peripheral sharing on the wired modem attached to each renderer. If necessary, right-click the modem until the computer is attached to the network. Use a dedicated cable you trust. Other devices on this cable can control the power of computers you share.
-3. Exit from Home. Both renderers should show **Standby**. Run `tv` on the main computer alone. The two renderers will join that controller whenever it launches.
+1. If the renderers are unpaired, press **P** once on each renderer while the controller is at Home. Each should show **Auto-start paired with #** and the main computer ID. A renderer at the shell can instead run `tv pair` while the controller is at Home.
+2. Enable peripheral sharing on each renderer's wired modem. Right-click the modem if needed to attach the computer to the network. Use a dedicated cable you trust. Other computers on this cable can control the power of shared computers.
+3. Tap **Exit** on Home. Both renderers should turn off. Run `tv` on the main computer alone. With the wall loaded, the controller powers on its two remembered renderers. Each runs its local player and joins the wall.
 
-Pairing is optional. It adds `/startup/minetv.lua` on the renderers and remembers up to two IDs in `/.minetv-wake` on the controller. The startup file runs the installed player locally. It never receives commands or code to run from a wake message. Paired renderers never take over Home. They wait quietly when the main computer exits or loses contact.
+Pairing adds `/startup/minetv.lua` on the renderers and remembers up to two IDs in `/.minetv-wake` on the controller. The startup file runs the installed player locally. Paired renderers wait for their controller at boot and never take over Home.
 
-Keep the wall loaded. A powered-off renderer must be visible as a computer peripheral when the controller starts. If sharing is unavailable, leave the renderer in standby. A computer already at a shell or running another program is left alone. Run `tv` on a paired renderer to return it to standby. If your own startup program runs first, it must finish for MineTV to start. Check `shell.allow_startup` if startup never runs.
+## Automatic shutdown in 1.3H
 
-For maintenance, press **Q** on an idle renderer to return to its shell. To disable automatic startup, exit the controller, run `tv unpair` on each renderer, then run `tv unpair` on the controller to forget both power-on IDs. Use the same procedure before restoring a version older than 1.3G. For a new controller, pair again after unpairing. If more than one controller is active, use `tv pair ID` with the number printed on the main computer.
+- **Exit on Home** ends the session. Both active renderers release their displays and power off. The main computer stays on.
+- **A crash or lost connection** triggers shutdown after about four seconds without a heartbeat from the current controller. Detaching the renderer's local modem ends the session immediately. A fast restart of the same controller can reconnect before the timeout expires.
+- **Back, pause and the movie list** keep the renderers online while the controller is running. A successful update that changes a player relaunches the wall.
+- **Q on an idle renderer** leaves MineTV at its shell for maintenance. Run `tv` on that computer to rejoin. The controller never forces a reboot of an already running computer.
+
+Manual renderers also power off on controller loss. Automatic power-on requires saved pairing, visible shared wired modems and loaded computers. Otherwise turn on the renderer yourself. If it is unpaired, run `tv pair` with Home open on the controller. If your own startup program runs first, it must finish for MineTV to start. Check `shell.allow_startup` if startup never runs.
+
+To remove pairing, stop playback, return to Home and press **Q** on each idle renderer. Run `tv unpair` on each one. Then exit the controller and run `tv unpair` there to forget both power-on IDs. Do this before restoring a version older than 1.3G or changing controllers. If more than one controller is active, use `tv pair ID` with the number printed on the main computer.
 
 ## Later updates
 
