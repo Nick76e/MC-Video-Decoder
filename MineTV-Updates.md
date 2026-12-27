@@ -2,6 +2,14 @@
 
 Use one controller and two rendering computers on the same dedicated wired modem network. All three need HTTPS access to `raw.githubusercontent.com`. Keep the computers loaded until the update finishes.
 
+## Automatic audio sync in 1.3I
+
+From 1.3F through 1.3H, return to **Home > Update > Update all 3** and wait for both renderers to reconnect. Play an existing movie to try it. The update keeps your layouts, speaker settings and pairings. No new export is needed.
+
+Every 10 seconds of playback, the computer playing the audio compares each speaker's estimated timing with the movie clock. It accounts for queued audio and leaves small timing variations alone. When the estimated extra drift reaches 60 ms, the player adjusts upcoming audio by up to 8 ms per quarter-second block. It blends the samples without stopping the speaker, opening the mixer or changing the video clock. A 100 ms delay typically takes about 3.5 seconds to clear after the check.
+
+This works on one, two and six screens with PCM8 and older DFPWM clips. Pausing, seeking, muting or rebuffering resets the timing estimate. The player cannot measure the sound at a listener's PC. A server freeze that empties the buffer can still cause a gap.
+
 ## First install from an older player
 
 1. Stop MineTV on all three computers. At each shell, run `cd /` and drag [update.lua](https://raw.githubusercontent.com/Nick76e/MC-Video-Decoder/main/update.lua) into the computer. Leave the old player in place.
@@ -17,7 +25,7 @@ wget https://raw.githubusercontent.com/Nick76e/MC-Video-Decoder/main/update.lua 
 
 ## Launch all three from the main computer
 
-On a 1.3F or 1.3G wall, use **Home > Update > Update all 3** first. Wait for Home and both **Renderer ready** messages. Existing pairings carry over.
+After the update, wait for Home and both **Renderer ready** messages. Skip pairing if your renderers are already paired.
 
 1. If the renderers are unpaired, press **P** once on each renderer while the controller is at Home. Each should show **Auto-start paired with #** and the main computer ID. A renderer at the shell can instead run `tv pair` while the controller is at Home.
 2. Enable peripheral sharing on each renderer's wired modem. Right-click the modem if needed to attach the computer to the network. Use a dedicated cable you trust. Other computers on this cable can control the power of shared computers.

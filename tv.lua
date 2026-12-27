@@ -1,5 +1,5 @@
--- MineTV 1.3H / Phase 2
--- MineTV build 1308
+-- MineTV 1.3I / Phase 2
+-- MineTV build 1309
 -- Start tv on the main computer. Run tv pair once on each wired renderer.
 -- Press P on each renderer for automatic wake. Share its wired modem.
 -- Renderers power off when the controller exits or misses four seconds of heartbeats.
@@ -31,7 +31,7 @@ local modes={
 local inks={0xeff4fc,0xffa56c,0xf67680,0x79a8ff,0xffda77,0x98d775,0xc793e9,0x47546b,
   0x9baabe,0x5bd9c1,0x268988,0x26334a,0x895640,0x356144,0x1a2130,0x0c111b}
 -- One 48 kHz mono decode feeds all local and wired speakers. Each output
--- remembers the last block it accepted, independently of the video clock.
+-- tracks its own queue against the movie clock, including delayed dispatch.
 local floor,min,max=math.floor,math.min,math.max
 local vol,lastVolume,muted=15,15,false
 local audio={list={},byName={},trim={},prior={},nextScan=0}
@@ -112,8 +112,10 @@ end
 local function stopOne(d)
   if d.active then pcall(d.dev.stop) end
   d.active,d.last,d.fault,d.busy=nil,nil,nil,nil
+  d.endAt,d.endPos,d.pending,d.previous,d.review,d.correct=nil,nil,nil,nil,nil,nil
 end
 local function silence()
+  audio.nextCheck=nil
   for _,d in ipairs(audio.list) do stopOne(d) end
 end
 local function discover()
@@ -475,6 +477,130 @@ local function pcmBlock(q,k,state)
   return true
 end
 
+-- Both playback paths use the same movie clock for all speakers. CC reports
+-- a free input buffer, not the sample currently audible on a Minecraft client.
+do
+  local interval,onset,tolerance=10000,50,60
+  local function check(d,origin)
+    -- Compare like endpoints. A healthy block queued early is not drift.
+    local lag=d.endAt-origin-d.endPos-onset
+    d.correct=lag>=tolerance and 1 or lag<=-tolerance and -1 or nil
+  end
+  function audio.dispatched(name)
+    local d=audio.byName[name]
+    if not d or not d.pending then return end
+    -- A server tick can hold a packet even after playAudio returned true.
+    -- Dispatch may overlap earlier audio. Never count that overlap twice.
+    local tick=os.epoch("utc")
+    local previous=d.previous
+    d.previous=nil
+    if previous and tick-previous.at<onset then
+      -- On the first tick after a hitch, the frame timer can run before
+      -- the previous packet's ready event. That packet had to leave by
+      -- the time the next one was accepted. Keep the new packet pending.
+      d.endAt=max(d.endAt,previous.at+previous.duration+d.pending)
+      if previous.review then check(d,previous.review) end
+      return
+    end
+    d.endAt=max(d.endAt,tick+d.pending)
+    d.pending=nil
+    if d.review then check(d,d.review) d.review=nil end
+  end
+
+  -- Shorten or lengthen one decoded quarter-second by at most 8 ms. Blend
+  -- across a low-difference window, leaving pitch and block edges intact.
+  -- Never edit the decoder cache, which other speakers and retries reuse.
+  local function splice(pcm,shift)
+    local best,at=math.huge,1200
+    for start=1200,10200,600 do
+      local cost=0
+      for j=start+1,start+384,8 do
+        local diff=pcm[j]-pcm[j+shift]
+        cost=cost+diff*diff
+        if cost>=best then break end
+      end
+      if cost<best then best,at=cost,start end
+    end
+    local out={}
+    for j=1,at do out[j]=pcm[j] end
+    for j=at+1,at+384 do
+      out[j]=floor(pcm[j]+(pcm[j+shift]-pcm[j])*(j-at)/384+0.5)
+    end
+    for j=at+385,#pcm-shift do out[j]=pcm[j+shift] end
+    return out
+  end
+
+  function audio.play(queue,blocks,decode,pos,origin)
+    if #audio.list==0 then return end
+    local current=floor(pos/250)
+    local q,k=queue[1+floor(current/blocks)],1+current%blocks
+    -- Keep the predictor current during mute and across chunk boundaries.
+    if not q or not q.audio[k] or not decode(q,k) or muted or vol==0 then return end
+    local tick=os.epoch("utc")
+    audio.nextCheck=audio.nextCheck or pos+interval
+    local due=pos>=audio.nextCheck
+    if due then
+      audio.nextCheck=audio.nextCheck+(1+floor((pos-audio.nextCheck)/interval))*interval
+    end
+    local late=pos-current*250
+    local pcm,cut,nextPcm,adjusted=q.pcm[k],nil,nil,nil
+    for _,d in ipairs(audio.list) do
+      local level=levelOf(d)
+      if level>0 and (not d.fault or d.fault<=tick) then
+        if due and d.endAt then
+          if d.endAt>tick then check(d,origin) else d.correct=nil end
+          -- A delayed dispatch may arrive just after the check's timer.
+          if d.pending then d.review=origin end
+        end
+        local last=d.last or -2
+        local block,buffer=current,nil
+        if last<current then
+          -- A drained or newly attached speaker joins at the current sample.
+          buffer=pcm
+          if late>35 or (last~=current-1 and late>0) then
+            if not cut then
+              cut={}
+              for j=1+floor(late*6)*8,#pcm do cut[#cut+1]=pcm[j] end
+            end
+            buffer=cut
+          end
+        elseif last==current and late>=125 then
+          block=current+1
+          if nextPcm==nil then
+            local other,n=queue[1+floor(block/blocks)],1+block%blocks
+            nextPcm=other and other.audio[n] and decode(other,n) and other.pcm[n] or false
+          end
+          buffer=nextPcm
+        end
+        if buffer and #buffer>=8 then
+          local endPos=block*250+(buffer==cut and #pcm or #buffer)/48
+          local shift=0
+          if d.correct and #buffer==12000 and d.endAt>tick+onset then
+            -- Recompute before each step so ordinary late joins, retries or
+            -- a drained queue cannot cause a second correction for one hitch.
+            local left=(d.endAt-origin-block*250-onset)*d.correct
+            if left>0 then
+              shift=d.correct*min(384,8*floor(left*6+0.5))
+              if shift~=0 then
+                adjusted=adjusted or {}
+                adjusted[shift]=adjusted[shift] or splice(buffer,shift)
+                buffer=adjusted[shift]
+              end
+            end
+          end
+          if send(d,buffer,level) then
+            local sent,duration=os.epoch("utc"),#buffer/48
+            d.previous=d.pending and {at=sent,duration=d.pending,review=d.review}
+            d.endAt=max(d.endAt or 0,sent+onset)+duration
+            d.pending,d.endPos,d.last,d.review=duration,endPos,block,nil
+            if math.abs(shift)<384 then d.correct=nil end
+          end
+        end
+      end
+    end
+  end
+end
+
 local function runMovie(base,primary,secondary)
   local mon=primary or peripheral.find("monitor",function(_,m) return m.isColor() end)
   if not mon or not mon.isColor() then return false,"Connect an Advanced Monitor first." end
@@ -789,45 +915,6 @@ local function runMovie(base,primary,secondary)
     end
     return q.made>=k
   end
-  local function sound()
-    if #audio.list==0 or not track then return end
-    local currentBlock=floor(pos/250)
-    -- Keep the predictor current through mute. Never wait on a full speaker.
-    local q=queue[1+floor(currentBlock/blocks)]
-    local k=1+currentBlock%blocks
-    if not q or not q.audio[k] or not decode(q,k) or muted or vol==0 then return end
-    local pcm,cut,nextPcm=q.pcm[k],nil,nil
-    local late=pos-currentBlock*250
-    local tick=now()
-    for _,d in ipairs(audio.list) do
-      local level=levelOf(d)
-      if level>0 and (not d.fault or d.fault<=tick) then
-        local last=d.last or -2
-        if last<currentBlock then
-          -- A late or newly attached speaker joins at the current playback sample.
-          local buffer=pcm
-          if late>35 or (last~=currentBlock-1 and late>0) then
-            if not cut then
-              cut={}
-              for j=1+floor(late*48),#pcm do cut[#cut+1]=pcm[j] end
-            end
-            buffer=cut
-          end
-          if #buffer>=8 and send(d,buffer,level) then d.last=currentBlock end
-        elseif last==currentBlock and late>=125 then
-          -- Queue only on speakers that have the current block playing.
-          if nextPcm==nil then
-            local idx=currentBlock+1
-            local other=queue[1+floor(idx/blocks)]
-            local n=1+idx%blocks
-            nextPcm=other and other.audio[n] and decode(other,n) and other.pcm[n] or false
-          end
-          if nextPcm and send(d,nextPcm,level) then d.last=currentBlock+1 end
-        end
-      end
-    end
-  end
-
   local function stamp(t)
     if t>=3600000 then
       return ("%d:%02d:%02d"):format(floor(t/3600000),floor(t/60000)%60,floor(t/1000)%60)
@@ -974,7 +1061,7 @@ local function runMovie(base,primary,secondary)
       end
       previous=frame
     end
-    sound()
+    if track then audio.play(queue,blocks,decode,pos,origin) end
     return false
   end
 
@@ -1012,6 +1099,7 @@ local function runMovie(base,primary,secondary)
           return
         end
         status(false)
+      elseif e=="speaker_audio_empty" then audio.dispatched(a)
       elseif e=="peripheral_detach" and (a==name or a==rightName) then error("Monitor detached",0)
       elseif e=="peripheral" or e=="peripheral_detach" then
         if rescan(e=="peripheral_detach" and a or nil) and paused then barDirty=true end
@@ -1102,7 +1190,7 @@ local function runMovie(base,primary,secondary)
   end
   return true,summary,backToLibrary
 end
--- MineTV 1.3H / monitor library. The catalog is plain data. No remote Lua runs.
+-- MineTV 1.3I / monitor library. The catalog is plain data. No remote Lua runs.
 local preset = "Nick76e/MC-Video-Decoder/main"
 local host="https://raw.githubusercontent.com/"
 local first,second=...
@@ -1460,7 +1548,7 @@ local function library(m,other,root,fallback)
   end
   local function loop()
     setup()
-    print("MineTV 1.3H  |  Video library  |  S speakers")
+    print("MineTV 1.3I  |  Video library  |  S speakers")
     print("Up/Down select | Enter play | R force refresh")
     print("A auto sync (5s) | Left/Right pages | Q Home")
     local initial=true
@@ -1596,44 +1684,6 @@ local function decode(q,k)
     q.pcm[j]=cleanAudio(q.decoder(q.audio[j]),cleanupState,hissFilter) q.pcm[j-2]=nil q.made=j
   end
   return q.made>=k
-end
-function media.sound()
-  if #audio.list==0 or not track then return end
-  local currentBlock=floor(pos/250)
-  -- Keep the predictor current through mute. Never wait on a full speaker.
-  local q=queue[1+floor(currentBlock/blocks)]
-  local k=1+currentBlock%blocks
-  if not q or not q.audio[k] or not decode(q,k) or muted or vol==0 then return end
-  local pcm,cut,nextPcm=q.pcm[k],nil,nil
-  local late=pos-currentBlock*250
-  local tick=now()
-  for _,d in ipairs(audio.list) do
-    local level=levelOf(d)
-    if level>0 and (not d.fault or d.fault<=tick) then
-      local last=d.last or -2
-      if last<currentBlock then
-        -- A late or newly attached speaker joins at the current playback sample.
-        local buffer=pcm
-        if late>35 or (last~=currentBlock-1 and late>0) then
-          if not cut then
-            cut={}
-            for j=1+floor(late*48),#pcm do cut[#cut+1]=pcm[j] end
-          end
-          buffer=cut
-        end
-        if #buffer>=8 and send(d,buffer,level) then d.last=currentBlock end
-      elseif last==currentBlock and late>=125 then
-        -- Queue only on speakers that have the current block playing.
-        if nextPcm==nil then
-          local idx=currentBlock+1
-          local other=queue[1+floor(idx/blocks)]
-          local n=1+idx%blocks
-          nextPcm=other and other.audio[n] and decode(other,n) and other.pcm[n] or false
-        end
-        if nextPcm and send(d,nextPcm,level) then d.last=currentBlock+1 end
-      end
-    end
-  end
 end
 local hi,lo={},{}
 for i=0,255 do
@@ -2503,7 +2553,7 @@ function control.serviceMixer(t)
     mix.since=t
   elseif t-mix.since>2000 then
     control.speakers(t)
-    print("Check center renderer and install tv.lua 1.3H.")
+    print("Check center renderer and install tv.lua 1.3I.")
   end
 end
 function control.library(note)
@@ -2765,7 +2815,7 @@ function sync.status(t,i)
   if p.root~=root then return labels[i].." has a different repository" end
   if movie and ((movie.pcm8 and p.pcm8~=true) or
       (movie.compressed and (p.codec~=3 or (movie.span and p.bundles~=1)))) then
-    return "Update tv.lua on "..labels[i].." to v1.3H"
+    return "Update tv.lua on "..labels[i].." to v1.3I"
   end
   if p.session~=boot or p.gen~=gen then return "Syncing "..labels[i] end
   if p.failure then return labels[i].."  "..p.failure end
@@ -3108,7 +3158,9 @@ function control.play(t)
         lastFrame=frame framesShown=framesShown+1
       end
     end
-    if lead and track and mode=="run" and t>=nextAudio then media.sound() end
+    if lead and track and mode=="run" and t>=nextAudio then
+      audio.play(queue,blocks,decode,pos,startAt-anchor)
+    end
   end
   if defer then
     media.download(t)
@@ -3158,6 +3210,7 @@ function control.loop()
         if menuDirty and (t>=menuHandoff or not sync.status(t,2)) then view.menu() end
       end
       if t>=screenAt then view.console(t) screenAt=t+500 end
+    elseif e=="speaker_audio_empty" and lead then audio.dispatched(a)
     elseif e=="modem_message" then sync.message(a,b,c,d,t)
     elseif e=="http_success" or e=="http_failure" then
       if not discard(e,a,b,c) then media.received(e,a,b,c) end
@@ -3829,7 +3882,7 @@ local function homeMenu(last,warning,updateWall)
     if not edit and not mode then
       local row=full and 38 or h-1
       bar(1,full and 37 or row,w-19,footer,8)
-      if full then bar(1,39,w-19,"MineTV 1.3H   /   "..name,7) end
+      if full then bar(1,39,w-19,"MineTV 1.3I   /   "..name,7) end
       block(w-18,row-1,17,3,9)
       bar(w-18,row,17,"Update",15,9)
     else
@@ -4416,7 +4469,7 @@ local function touchTV(leaderPacket)
       end
       os.cancelTimer(timeout)
     end
-    print("MineTV 1.3H  /  Controller #"..id)
+    print("MineTV 1.3I  /  Controller #"..id)
     print("Auto-start setup / press P on each renderer.")
     print("Choose your layout on the monitor.")
     local last,warning
