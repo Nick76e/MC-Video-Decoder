@@ -1,4 +1,4 @@
-"""Build Clips/catalog.txt from complete, metadata-registered MTV6 clips."""
+"""Register complete MTV6 and six-monitor MTW1 movies in separate MineTV menus."""
 import argparse
 import json
 from pathlib import Path
@@ -69,6 +69,47 @@ def label(meta, field, required=False):
     return value.strip()
 
 
+def check_wall(folder, meta, index):
+    parsed = re.fullmatch(r"MTW1\n([0-9a-f]{8}) 492 162 (10|15|20) (\d+) (\d+) ([01]) ([01])\n",
+                          index, re.ASCII)
+    if not parsed:
+        raise ValueError("Invalid 984x486 MTW1 index")
+    ident = parsed[1]
+    fps, total, per, audio, bezel = map(int, parsed.groups()[1:])
+    if per != fps or not 1 <= total <= 99999*per:
+        raise ValueError("MTW1 expects one-second chunks and 1 to 99999 chunks")
+    chunks = (total + per - 1) // per
+    check_metadata(meta, dict(id=ident, width=984, height=486, fps=fps, frames=total,
+                              audio=bool(audio), chunks=chunks, screens=6,
+                              quality="high", bezel=bool(bezel)))
+    # Each computer streams one 164x162-cell column. Only the left carries audio.
+    for column in (1, 2, 3):
+        source = folder / str(column)
+        if source.is_symlink() or not source.is_dir():
+            raise ValueError(f"Missing or invalid column {column}")
+        prefix = f"MWC{column}{ident}".encode("ascii")
+        stride = 48 + 2*164*162 + (audio*6000//fps if column == 1 else 0)
+        for i in range(1, chunks + 1):
+            count = min(per, total - (i-1)*per)
+            packet = source / f"{i:05d}.mtv"
+            if not regular(packet) or packet.stat().st_size != 16 + count*stride:
+                raise ValueError(f"Missing or wrong size for {column}/{packet.name}")
+            with packet.open("rb") as stream:
+                if stream.read(16) != prefix + i.to_bytes(4, "big"):
+                    raise ValueError(f"Wrong column, movie or sequence number in {column}/{packet.name}")
+    return fps, total, audio, bezel
+
+
+def check_metadata(meta, expected):
+    for key, value in expected.items():
+        if type(meta.get(key)) is not type(value) or meta[key] != value:
+            raise ValueError(f"Metadata disagrees with index.txt for {key}")
+    duration = meta.get("duration_seconds")
+    seconds = expected["frames"] / expected["fps"]
+    if type(duration) not in (int, float) or not abs(duration - seconds) <= 0.001:
+        raise ValueError("Incorrect duration_seconds")
+
+
 def item(folder, playback_key):
     meta = json.loads(small_text(folder / "metadata.json", 4096))
     if not isinstance(meta, dict) or type(meta.get("schema")) is not int or meta["schema"] != 1:
@@ -78,6 +119,9 @@ def item(folder, playback_key):
 
     # Mirror the Lua manifest parser. A partial upload must not appear playable.
     index = small_text(folder / "index.txt", 128).replace("\r\n", "\n")
+    if index.startswith("MTW1\n"):
+        info = check_wall(folder, meta, index)
+        return True, "|".join(map(str, (playback_key, title, *info, subtitle)))
     parsed = re.fullmatch(r"MTV6\n([0-9a-f]{8}) (\d+) (\d+) (\d+) (\d+) (\d+) ([01])\n", index, re.ASCII)
     if not parsed:
         raise ValueError("Invalid MTV6 index")
@@ -93,12 +137,7 @@ def item(folder, playback_key):
     # Studio 0.7 exports omitted these two fields. Read them as before.
     if "screens" in meta or "quality" in meta:
         expected["screens"], expected["quality"] = PROFILES[w, h]
-    for key, value in expected.items():
-        if type(meta.get(key)) is not type(value) or meta[key] != value:
-            raise ValueError(f"Metadata disagrees with index.txt for {key}")
-    duration = meta.get("duration_seconds")
-    if type(duration) not in (int, float) or not abs(duration - total/fps) <= 0.001:
-        raise ValueError("Incorrect duration_seconds")
+    check_metadata(meta, expected)
 
     stride = 48 + 2*w*h
     for i in range(1, chunks + 1):
@@ -113,7 +152,17 @@ def item(folder, playback_key):
             if i == 1:
                 stream.seek(16 + stride*min(count-1, fps))
                 preview = cover(stream.read(stride), w, h)
-    return "|".join(map(str, (playback_key, title, w, h, fps, total, audio, preview, subtitle)))
+    return False, "|".join(map(str, (playback_key, title, w, h, fps, total, audio, preview, subtitle)))
+
+
+def write_catalog(target, header, items):
+    if len(items) > 200:
+        raise ValueError(f"The MineTV menu supports up to 200 titles in {target.name}.")
+    if target.is_symlink():
+        raise ValueError("Invalid catalog target")
+    items.sort(key=lambda s: (s.split("|")[1].lower(), s.split("|")[-1].lower(), s))
+    target.write_text(header+"\n"+"".join(s+"\n" for s in items), encoding="ascii")
+    print(f"Indexed {len(items)} complete movie folders in {target.name}.")
 
 
 def build(normalize_spaces=False):
@@ -122,6 +171,7 @@ def build(normalize_spaces=False):
         raise ValueError("Invalid Clips directory")
     root.mkdir(exist_ok=True)
     items = []
+    wall_items = []
     for folder in sorted(root.iterdir()):
         if folder.is_symlink() or not folder.is_dir():
             continue
@@ -134,7 +184,7 @@ def build(normalize_spaces=False):
             print(f"::warning::Skipped {folder.name} because metadata.json is missing.")
             continue
         try:
-            line = item(folder, key)
+            is_wall, line = item(folder, key)
         except (OSError, ValueError, OverflowError, RecursionError) as error:
             print(f"::warning::Skipped {folder.name}. {error}")
             continue
@@ -146,15 +196,9 @@ def build(normalize_spaces=False):
                 continue
             subprocess.run(["git", "mv", "--", str(folder), str(target)], check=True)
             print(f"::notice::Renamed {folder.name} to {key} for MineTV playback.")
-        items.append(line)
-    if len(items) > 200:
-        raise ValueError("The MineTV menu supports up to 200 titles.")
-    target = root / "catalog.txt"
-    if target.is_symlink():
-        raise ValueError("Invalid catalog target")
-    items.sort(key=lambda s: (s.split("|")[1].lower(), s.split("|")[-1].lower(), s))
-    target.write_text("MTC1\n"+"".join(s+"\n" for s in items), encoding="ascii")
-    print(f"Indexed {len(items)} complete movie folders.")
+        (wall_items if is_wall else items).append(line)
+    write_catalog(root / "catalog.txt", "MTC1", items)
+    write_catalog(root / "catalog6.txt", "MTW1", wall_items)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3; do
             python3 -I .github/catalog.py --normalize-spaces
-            git add -- Clips/catalog.txt
+            git add -- Clips/catalog.txt Clips/catalog6.txt
             if git diff --cached --quiet -- Clips; then
               exit 0
             fi
